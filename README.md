@@ -38,6 +38,19 @@ The redirect URI (`http://localhost:8080`) must be registered as a valid redirec
 
 > Keycloak clients must be configured as `public` (no client secret) for this flow to work.
 
+### Registration
+
+Click **Register →** to start the same authorization code flow with `prompt=create`
+(OIDC "Initiating User Registration"). Keycloak shows the registration form instead of
+the login page; after a successful registration the flow completes normally and tokens
+are displayed.
+
+- Requires Keycloak 22+ and user registration enabled in the realm.
+- If the server's discovery document does not advertise `create` in
+  `prompt_values_supported`, a warning is shown but the flow proceeds anyway.
+- **Force login** is ignored for registration (`prompt=create` and `prompt=login`
+  are contradictory).
+
 ### Device Flow (RFC 8628)
 
 Click **Device Flow** to start the device authorization flow:

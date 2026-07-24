@@ -385,6 +385,7 @@
             </div>
             <div class="actions">
                 <button class="btn btn-primary" onclick="startLogin()">Start Login →</button>
+                <button class="btn btn-ghost" onclick="startLogin({ register: true })">Register →</button>
                 <button class="btn btn-ghost" onclick="startDeviceFlow()">Device Flow</button>
             </div>
             <div style="margin-top:1rem;padding-top:1rem;border-top:1px solid #334155;">
@@ -779,7 +780,7 @@ function redirectURI() {
     return uri.replace(/\/$/, ''); // strip trailing slash to match Keycloak registration
 }
 
-async function startLogin() {
+async function startLogin({ register = false } = {}) {
     const env      = document.getElementById('sel-env').value;
     const clientId = document.getElementById('inp-client').value.trim();
     const acr        = document.getElementById('inp-acr').value.trim();
@@ -846,14 +847,24 @@ async function startLogin() {
     if (acr) params.set('acr_values', acr);
     if (loginHint) params.set('login_hint', loginHint);
     if (maxAge !== '') params.set('max_age', maxAge);
-    if (document.getElementById('chk-force-login').checked) params.set('prompt', 'login');
+    if (register) {
+        // prompt=create (OIDC "Initiating User Registration") overrides "Force login" —
+        // combining create with login is contradictory
+        params.set('prompt', 'create');
+    } else if (document.getElementById('chk-force-login').checked) {
+        params.set('prompt', 'login');
+    }
 
     const authUrl = `${oidcMeta.authorization_endpoint}?${params}`;
 
     // Update preview with real PKCE challenge so the URL can be copied if popup is blocked
     document.getElementById('auth-url-pre').textContent = authUrl;
 
-    showStatus('Login window opened.', 'loading');
+    if (register && Array.isArray(oidcMeta.prompt_values_supported) && !oidcMeta.prompt_values_supported.includes('create')) {
+        showStatus('Registration window opened — but this server does not advertise prompt=create support (requires Keycloak 22+). It may fall back to the login page.', 'error');
+    } else {
+        showStatus(register ? 'Registration window opened.' : 'Login window opened.', 'loading');
+    }
     loginWindow.location.href = authUrl;
 }
 
