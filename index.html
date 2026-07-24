@@ -333,6 +333,13 @@
                         <option value="custom">Custom</option>
                     </select>
                 </div>
+                <div class="form-group" id="realm-group">
+                    <label for="sel-realm">Realm</label>
+                    <select id="sel-realm" onchange="onRealmChange()">
+                        <option value="xvpn">xvpn</option>
+                        <option value="partner-portal">partner-portal</option>
+                    </select>
+                </div>
                 <div class="form-group span2" id="custom-url-group" style="display:none;">
                     <label for="inp-custom-url">Custom Issuer Root URL</label>
                     <input id="inp-custom-url" type="text" placeholder="e.g. https://keycloak.example.com/realms/myrealm" oninput="onCustomUrlChange()" />
@@ -459,6 +466,13 @@
                                 <option value="custom">Custom</option>
                             </select>
                         </div>
+                        <div class="form-group" id="me-realm-group">
+                            <label for="me-realm">Realm</label>
+                            <select id="me-realm">
+                                <option value="xvpn">xvpn</option>
+                                <option value="partner-portal">partner-portal</option>
+                            </select>
+                        </div>
                         <div class="form-group span2" id="me-custom-url-group" style="display:none;">
                             <label for="me-custom-url">Custom Issuer Root URL</label>
                             <input id="me-custom-url" type="text" placeholder="e.g. https://keycloak.example.com/realms/myrealm" oninput="onMeCustomUrlChange()" />
@@ -514,19 +528,26 @@
 
 <script>
 /* ── Constants ─────────────────────────────────────────────── */
-const ISSUER_URLS = {
-    staging:    'https://stg.auth.xvtest.net/realms/xvpn',
-    production: 'https://auth.expressvpn.com/realms/xvpn',
-    local:      'http://localhost:8087/realms/xvpn'
+const ISSUER_BASES = {
+    staging:    'https://stg.auth.xvtest.net',
+    production: 'https://auth.expressvpn.com',
+    local:      'http://localhost:8087'
 };
 
 // localStorage key prefix – avoids collisions with other apps on same origin
 const LS = 'oidc_tc_';
 const LS_CUSTOM_URL = LS + 'custom_url';
 
-function getIssuerUrl(env) {
+function getRealm() {
+    return document.getElementById('sel-realm').value || 'xvpn';
+}
+
+function getIssuerUrl(env, realm) {
     if (env === 'custom') return localStorage.getItem(LS_CUSTOM_URL) || '';
-    return ISSUER_URLS[env] || '';
+    const base = ISSUER_BASES[env];
+    if (!base) return '';
+    const r = realm || getRealm();
+    return `${base}/realms/${r}`;
 }
 
 /* ── Helpers: UI ────────────────────────────────────────────── */
@@ -548,25 +569,31 @@ function onEnvChange() {
     badge.textContent = labels[env] || env;
     badge.className   = `badge badge-${env}`;
     document.getElementById('custom-url-group').style.display = env === 'custom' ? '' : 'none';
+    document.getElementById('realm-group').style.display      = env === 'custom' ? 'none' : '';
+    fetchOidcMeta(env).then(updateAuthUrlPreview);
+}
+
+function onRealmChange() {
+    const env = document.getElementById('sel-env').value;
     fetchOidcMeta(env).then(updateAuthUrlPreview);
 }
 
 async function fetchOidcMeta(env) {
     const issuer = getIssuerUrl(env);
     if (!issuer) return null;
-    if (oidcMetaCache[env]) return oidcMetaCache[env];
+    if (oidcMetaCache[issuer]) return oidcMetaCache[issuer];
     try {
         const r = await fetch(`${issuer}/.well-known/openid-configuration`);
         if (!r.ok) return null;
-        oidcMetaCache[env] = await r.json();
+        oidcMetaCache[issuer] = await r.json();
     } catch (_) { return null; }
-    return oidcMetaCache[env];
+    return oidcMetaCache[issuer];
 }
 
 function updateAuthUrlPreview() {
     const env      = document.getElementById('sel-env').value;
     const clientId = document.getElementById('inp-client').value.trim();
-    const meta     = oidcMetaCache[env];
+    const meta     = oidcMetaCache[getIssuerUrl(env)];
     const box      = document.getElementById('auth-url-box');
 
     if (!meta || !clientId) { box.style.display = 'none'; return; }
@@ -584,8 +611,6 @@ function updateAuthUrlPreview() {
         client_id:             clientId,
         redirect_uri:          redirectURI(),
         scope:                 scopes.join(' '),
-        code_challenge:        '<pkce_challenge>',
-        code_challenge_method: 'S256',
     });
     if (acr) params.set('acr_values', acr);
     if (loginHint) params.set('login_hint', loginHint);
@@ -599,6 +624,7 @@ function updateAuthUrlPreview() {
 function onMeEnvChange() {
     const env = document.getElementById('me-env').value;
     document.getElementById('me-custom-url-group').style.display = env === 'custom' ? '' : 'none';
+    document.getElementById('me-realm-group').style.display      = env === 'custom' ? 'none' : '';
     if (env === 'custom') {
         document.getElementById('me-custom-url').value = localStorage.getItem(LS_CUSTOM_URL) || '';
     }
@@ -747,7 +773,7 @@ async function generatePKCE() {
 let pendingCode      = null; // stores the auth code received in the callback
 let currentSession   = null; // { id_token, env, end_session_endpoint }
 const countdownTimers = {};  // elId → intervalId
-const oidcMetaCache   = {};  // env  → oidcMeta
+const oidcMetaCache   = {};  // issuer URL → oidcMeta
 function redirectURI() {
     const uri = window.location.origin + window.location.pathname;
     return uri.replace(/\/$/, ''); // strip trailing slash to match Keycloak registration
@@ -772,16 +798,17 @@ async function startLogin() {
 
     showStatus('Loading OIDC configuration…', 'loading');
 
+    const realm = getRealm();
     let oidcMeta;
     try {
-        const issuer = getIssuerUrl(env);
-        if (oidcMetaCache[env]) {
-            oidcMeta = oidcMetaCache[env];
+        const issuer = getIssuerUrl(env, realm);
+        if (oidcMetaCache[issuer]) {
+            oidcMeta = oidcMetaCache[issuer];
         } else {
             const r = await fetch(`${issuer}/.well-known/openid-configuration`);
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             oidcMeta = await r.json();
-            oidcMetaCache[env] = oidcMeta;
+            oidcMetaCache[issuer] = oidcMeta;
         }
     } catch (e) {
         loginWindow.close();
@@ -792,11 +819,15 @@ async function startLogin() {
     const pkce = await generatePKCE();
 
     // Use localStorage so the callback window (new window) can read these values
+    const state = crypto.randomUUID();
+
     localStorage.setItem(LS + 'client_id',            clientId);
     localStorage.setItem(LS + 'env',                  env);
+    localStorage.setItem(LS + 'realm',                realm);
     localStorage.setItem(LS + 'token_endpoint',       oidcMeta.token_endpoint);
     localStorage.setItem(LS + 'end_session_endpoint', oidcMeta.end_session_endpoint || '');
     localStorage.setItem(LS + 'code_verifier',        pkce.verifier);
+    localStorage.setItem(LS + 'state',                state);
     localStorage.setItem(LS + 'curl_only',            document.getElementById('chk-curl-only').checked ? '1' : '');
 
     const scopes = document.getElementById('inp-scope').value.trim().split(/\s+/).filter(Boolean);
@@ -808,6 +839,7 @@ async function startLogin() {
         client_id:             clientId,
         redirect_uri:          redirectURI(),
         scope:                 scopes.join(' '),
+        state:                 state,
         code_challenge:        pkce.challenge,
         code_challenge_method: 'S256',
     });
@@ -834,6 +866,7 @@ function copyAuthUrl() {
 
 async function startKcAction(action) {
     const env      = document.getElementById('sel-env').value;
+    const realm    = getRealm();
     const clientId = document.getElementById('inp-client').value.trim();
     if (!clientId) { showStatus('Please enter a Client ID.', 'error'); return; }
 
@@ -847,7 +880,7 @@ async function startKcAction(action) {
 
     let oidcMeta;
     try {
-        const r = await fetch(`${getIssuerUrl(env)}/.well-known/openid-configuration`);
+        const r = await fetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         oidcMeta = await r.json();
     } catch (e) {
@@ -856,14 +889,17 @@ async function startKcAction(action) {
         return;
     }
 
-    const pkce = await generatePKCE();
+    const pkce  = await generatePKCE();
+    const state = crypto.randomUUID();
     localStorage.setItem(LS + 'code_verifier', pkce.verifier);
+    localStorage.setItem(LS + 'state',         state);
 
     const params = new URLSearchParams({
         client_id:             clientId,
         redirect_uri:          redirectURI(),
         response_type:         'code',
         scope:                 'openid',
+        state:                 state,
         kc_action:             action,
         code_challenge:        pkce.challenge,
         code_challenge_method: 'S256',
@@ -879,6 +915,7 @@ let devicePollTimer  = null;
 
 async function startDeviceFlow() {
     const env      = document.getElementById('sel-env').value;
+    const realm    = getRealm();
     const clientId = document.getElementById('inp-client').value.trim();
     if (!clientId) { showStatus('Please enter a Client ID.', 'error'); return; }
 
@@ -886,7 +923,7 @@ async function startDeviceFlow() {
 
     let oidcMeta;
     try {
-        const r = await fetch(`${getIssuerUrl(env)}/.well-known/openid-configuration`);
+        const r = await fetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         oidcMeta = await r.json();
     } catch (e) {
@@ -999,7 +1036,7 @@ async function startDeviceFlow() {
         if (ok) {
             clearInterval(expiryTimer);
             devicePollActive = false;
-            onDeviceFlowSuccess(data, clientId, oidcMeta, env);
+            onDeviceFlowSuccess(data, clientId, oidcMeta, env, realm);
             return;
         }
 
@@ -1024,7 +1061,7 @@ async function startDeviceFlow() {
     devicePollTimer = setTimeout(() => poll(intervalMs), intervalMs);
 }
 
-function onDeviceFlowSuccess(tokenData, clientId, oidcMeta, env) {
+function onDeviceFlowSuccess(tokenData, clientId, oidcMeta, env, realm) {
     document.getElementById('section-device').style.display  = 'none';
     document.getElementById('section-results').style.display = 'block';
 
@@ -1035,6 +1072,7 @@ function onDeviceFlowSuccess(tokenData, clientId, oidcMeta, env) {
         client_id:            clientId,
         token_endpoint:       oidcMeta.token_endpoint,
         env,
+        realm:                realm || null,
         end_session_endpoint: oidcMeta.end_session_endpoint || '',
     };
     saveSession();
@@ -1089,6 +1127,7 @@ function copyActionUrl() {
 }
 
 async function handleCallback() {
+    const rawCallbackUrl = window.location.href;
     const p     = new URLSearchParams(window.location.search);
     const code  = p.get('code');
     const err   = p.get('error');
@@ -1097,7 +1136,7 @@ async function handleCallback() {
         // Capture all callback params for debugging
         const callbackDebug = {};
         for (const [k, v] of p.entries()) callbackDebug[k] = v;
-        callbackDebug['_raw_url'] = window.location.href;
+        callbackDebug['_raw_url'] = rawCallbackUrl;
 
         showStatus(`Error: ${err} – ${p.get('error_description') || ''}`, 'error');
         window.history.replaceState({}, '', window.location.pathname);
@@ -1119,12 +1158,32 @@ async function handleCallback() {
 
     if (!code) { await restoreSession(); return; }
 
+    // Verify state parameter
+    const returnedState = p.get('state');
+    const expectedState = localStorage.getItem(LS + 'state');
+    if (expectedState && returnedState && returnedState !== expectedState) {
+        showStatus(`State parameter mismatch! Expected: ${expectedState}, Got: ${returnedState}`, 'error');
+        window.history.replaceState({}, '', window.location.pathname);
+
+        const callbackDebug = {};
+        for (const [k, v] of p.entries()) callbackDebug[k] = v;
+        callbackDebug['_expected_state'] = expectedState;
+        callbackDebug['_raw_url'] = rawCallbackUrl;
+
+        document.getElementById('section-config').style.display  = 'none';
+        document.getElementById('section-results').style.display = 'block';
+        document.getElementById('pre-callback').innerHTML = highlight(callbackDebug);
+        document.querySelector('.tab[data-panel="callback"]').click();
+        return;
+    }
+    localStorage.removeItem(LS + 'state');
+
     pendingCode = code;
 
     // Capture all callback params and show them immediately
     const callbackDebug = {};
     for (const [k, v] of p.entries()) callbackDebug[k] = v;
-    callbackDebug['_raw_url'] = window.location.href;
+    callbackDebug['_raw_url'] = rawCallbackUrl;
 
     // Clean URL immediately
     window.history.replaceState({}, '', window.location.pathname);
@@ -1136,6 +1195,7 @@ async function handleCallback() {
 
     const clientId           = localStorage.getItem(LS + 'client_id');
     const env                = localStorage.getItem(LS + 'env');
+    const realm              = localStorage.getItem(LS + 'realm') || 'xvpn';
     const tokenEndpoint      = localStorage.getItem(LS + 'token_endpoint');
     const endSessionEndpoint = localStorage.getItem(LS + 'end_session_endpoint');
     const curlOnly           = localStorage.getItem(LS + 'curl_only') === '1';
@@ -1148,11 +1208,16 @@ async function handleCallback() {
 
     localStorage.removeItem(LS + 'client_id');
     localStorage.removeItem(LS + 'env');
+    localStorage.removeItem(LS + 'realm');
     localStorage.removeItem(LS + 'token_endpoint');
     localStorage.removeItem(LS + 'end_session_endpoint');
     localStorage.removeItem(LS + 'curl_only');
 
     if (env) { document.getElementById('sel-env').value = env; onEnvChange(); }
+    if (realm && env !== 'custom') {
+        document.getElementById('sel-realm').value = realm;
+        onRealmChange();
+    }
 
     if (curlOnly) {
         const codeVerifier = localStorage.getItem(LS + 'code_verifier');
@@ -1169,15 +1234,19 @@ async function handleCallback() {
         return;
     }
 
-    await doTokenExchange({ code, clientId, tokenEndpoint, endSessionEndpoint, env });
+    await doTokenExchange({ code, clientId, tokenEndpoint, endSessionEndpoint, env, realm });
 
     // Raw
 }
 
-async function doTokenExchange({ code, clientId, tokenEndpoint, endSessionEndpoint, env }) {
+async function doTokenExchange({ code, clientId, tokenEndpoint, endSessionEndpoint, env, realm }) {
     showStatus('Exchanging authorization code for tokens…', 'loading');
 
     if (env) { document.getElementById('sel-env').value = env; onEnvChange(); }
+    if (realm && env !== 'custom') {
+        document.getElementById('sel-realm').value = realm;
+        onRealmChange();
+    }
 
     const body = new URLSearchParams({
         grant_type:   'authorization_code',
@@ -1207,6 +1276,7 @@ async function doTokenExchange({ code, clientId, tokenEndpoint, endSessionEndpoi
         client_id:            clientId,
         token_endpoint:       tokenEndpoint,
         env,
+        realm:                realm || null,
         end_session_endpoint: endSessionEndpoint || '',
     };
     saveSession();
@@ -1252,6 +1322,7 @@ async function doTokenExchange({ code, clientId, tokenEndpoint, endSessionEndpoi
 
 async function manualExchange() {
     const env      = document.getElementById('me-env').value;
+    const realm    = document.getElementById('me-realm').value || 'xvpn';
     const clientId = document.getElementById('me-client').value.trim();
 
     if (!clientId)       { showStatus('Please enter a Client ID.', 'error'); return; }
@@ -1261,7 +1332,7 @@ async function manualExchange() {
 
     let tokenEndpoint, endSessionEndpoint;
     try {
-        const r = await fetch(`${getIssuerUrl(env)}/.well-known/openid-configuration`);
+        const r = await fetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const meta = await r.json();
         tokenEndpoint      = meta.token_endpoint;
@@ -1271,7 +1342,7 @@ async function manualExchange() {
         return;
     }
 
-    await doTokenExchange({ code: pendingCode, clientId, tokenEndpoint, endSessionEndpoint, env });
+    await doTokenExchange({ code: pendingCode, clientId, tokenEndpoint, endSessionEndpoint, env, realm });
 }
 
 /* ── Token Fetch Helper ─────────────────────────────────────── */
@@ -1413,7 +1484,7 @@ async function logout() {
     if (!endSessionEndpoint) {
         // Fallback: re-fetch discovery to get end_session_endpoint
         try {
-            const r = await fetch(`${getIssuerUrl(currentSession.env)}/.well-known/openid-configuration`);
+            const r = await fetch(`${getIssuerUrl(currentSession.env, currentSession.realm)}/.well-known/openid-configuration`);
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             endSessionEndpoint = (await r.json()).end_session_endpoint || '';
         } catch (e) {
@@ -1549,6 +1620,7 @@ const LS_SETTINGS = LS + 'settings';
 function saveSettings() {
     const s = {
         env:        document.getElementById('sel-env').value,
+        realm:      document.getElementById('sel-realm').value,
         customUrl:  document.getElementById('inp-custom-url').value,
         clientId:   document.getElementById('inp-client').value,
         scope:      document.getElementById('inp-scope').value,
@@ -1574,6 +1646,7 @@ function loadSettings() {
         const stored = localStorage.getItem(LS_CUSTOM_URL);
         if (stored) document.getElementById('inp-custom-url').value = stored;
     }
+    if (s.realm)     document.getElementById('sel-realm').value = s.realm;
     if (s.env)       { document.getElementById('sel-env').value = s.env; onEnvChange(); }
     if (s.clientId)  document.getElementById('inp-client').value       = s.clientId;
     if (s.scope)     document.getElementById('inp-scope').value         = s.scope;
@@ -1588,8 +1661,8 @@ function loadSettings() {
 /* ── Reset State ────────────────────────────────────────────── */
 function resetClientState() {
     // Clear all pending flow state from localStorage
-    [LS + 'client_id', LS + 'env', LS + 'token_endpoint',
-     LS + 'end_session_endpoint', LS + 'code_verifier', LS + 'curl_only'].forEach(k => localStorage.removeItem(k));
+    [LS + 'client_id', LS + 'env', LS + 'realm', LS + 'token_endpoint',
+     LS + 'end_session_endpoint', LS + 'code_verifier', LS + 'state', LS + 'curl_only'].forEach(k => localStorage.removeItem(k));
     clearSavedSession();
 
     // Reset in-memory state
@@ -1621,7 +1694,7 @@ document.getElementById('lbl-redirect').textContent = redirectURI();
 loadSettings();
 ['sel-env','inp-client','inp-scope','inp-acr','inp-login-hint','inp-max-age'].forEach(id =>
     document.getElementById(id).addEventListener('input', () => { saveSettings(); updateAuthUrlPreview(); }));
-['sel-env','chk-force-login','chk-offline','chk-curl-only'].forEach(id =>
+['sel-env','sel-realm','chk-force-login','chk-offline','chk-curl-only'].forEach(id =>
     document.getElementById(id).addEventListener('change', () => { saveSettings(); updateAuthUrlPreview(); }));
 window.addEventListener('load', handleCallback);
 fetchOidcMeta(document.getElementById('sel-env').value).then(updateAuthUrlPreview);
