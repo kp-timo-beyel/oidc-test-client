@@ -97,6 +97,11 @@
         }
         input::placeholder { color: #475569; }
         select option { background: #1e293b; }
+        select.preset-select {
+            font-size: 0.8rem;
+            padding: 0.45rem 0.75rem;
+            color: #94a3b8;
+        }
 
         .actions {
             display: flex;
@@ -346,6 +351,9 @@
                 </div>
                 <div class="form-group">
                     <label for="inp-client">Client ID</label>
+                    <select id="sel-client-preset" class="preset-select" onchange="onClientPresetChange('sel-client-preset','inp-client')">
+                        <option value="">— Known clients (optional) —</option>
+                    </select>
                     <input id="inp-client" type="text" placeholder="e.g. my-app-client" />
                 </div>
                 <div class="form-group">
@@ -480,6 +488,9 @@
                         </div>
                         <div class="form-group">
                             <label for="me-client">Client ID</label>
+                            <select id="me-client-preset" class="preset-select" onchange="onClientPresetChange('me-client-preset','me-client')">
+                                <option value="">— Known clients (optional) —</option>
+                            </select>
                             <input id="me-client" type="text" placeholder="e.g. my-app-client" />
                         </div>
                     </div>
@@ -534,6 +545,49 @@ const ISSUER_BASES = {
     production: 'https://auth.expressvpn.com',
     local:      'http://localhost:8087'
 };
+
+// Well-known client IDs – picked from a dropdown, but any ID can be typed manually
+const KNOWN_CLIENTS = [
+    { id: 'customer-portal',          desc: 'Express CLP' },
+    { id: 'express-ai',               desc: 'Express AI Browser App' },
+    { id: 'express-inbox-app',        desc: 'Express Inbox Mobile Apps' },
+    { id: 'express-inbox-web',        desc: 'Express Inbox Browser App' },
+    { id: 'express-keys',             desc: 'Express Keys App' },
+    { id: 'express-keys-v2',          desc: 'Express Keys v2' },
+    { id: 'express-mailguard',        desc: 'Express MailGuard Browser App' },
+    { id: 'kp-xvpn-android',          desc: 'ExpressVPN Android App' },
+    { id: 'kp-xvpn-desktop',          desc: 'ExpressVPN Desktop App' },
+    { id: 'kp-xvpn-ios',              desc: 'ExpressVPN iOS App' },
+    { id: 'kp-xvpn-vega-os',          desc: 'ExpressVPN Vega OS App' },
+    { id: 'kp-identity-defender-app', desc: 'ExpressVPN Identity Defender Mobile Apps' }
+];
+
+// Populate a preset <select> with the known client IDs
+function fillClientPresets(selectId) {
+    const sel = document.getElementById(selectId);
+    KNOWN_CLIENTS.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value       = c.id;
+        opt.textContent = `${c.id} — ${c.desc}`;
+        sel.appendChild(opt);
+    });
+}
+
+// Preset picked → copy it into the free-text input
+function onClientPresetChange(selectId, inputId) {
+    const val = document.getElementById(selectId).value;
+    if (!val) return;
+    const inp = document.getElementById(inputId);
+    inp.value = val;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// Typed manually → highlight the matching preset, or reset to the placeholder
+function syncClientPreset(selectId, inputId) {
+    const val = document.getElementById(inputId).value.trim();
+    document.getElementById(selectId).value =
+        KNOWN_CLIENTS.some(c => c.id === val) ? val : '';
+}
 
 // localStorage key prefix – avoids collisions with other apps on same origin
 const LS = 'oidc_tc_';
@@ -1660,6 +1714,7 @@ function loadSettings() {
     if (s.realm)     document.getElementById('sel-realm').value = s.realm;
     if (s.env)       { document.getElementById('sel-env').value = s.env; onEnvChange(); }
     if (s.clientId)  document.getElementById('inp-client').value       = s.clientId;
+    syncClientPreset('sel-client-preset', 'inp-client');
     if (s.scope)     document.getElementById('inp-scope').value         = s.scope;
     if (s.acr)       document.getElementById('inp-acr').value           = s.acr;
     if (s.loginHint) document.getElementById('inp-login-hint').value    = s.loginHint;
@@ -1702,7 +1757,11 @@ function resetClientState() {
 
 /* ── Init ───────────────────────────────────────────────────── */
 document.getElementById('lbl-redirect').textContent = redirectURI();
+fillClientPresets('sel-client-preset');
+fillClientPresets('me-client-preset');
 loadSettings();
+document.getElementById('inp-client').addEventListener('input', () => syncClientPreset('sel-client-preset', 'inp-client'));
+document.getElementById('me-client').addEventListener('input', () => syncClientPreset('me-client-preset', 'me-client'));
 ['sel-env','inp-client','inp-scope','inp-acr','inp-login-hint','inp-max-age'].forEach(id =>
     document.getElementById(id).addEventListener('input', () => { saveSettings(); updateAuthUrlPreview(); }));
 ['sel-env','sel-realm','chk-force-login','chk-offline','chk-curl-only'].forEach(id =>
