@@ -26,8 +26,20 @@ Set the following parameters before starting a login:
 | **Force login** | Sets `prompt=login` — forces re-authentication, ignores active SSO session |
 | **Offline access** | Adds `offline_access` to scopes — refresh token survives SSO session expiry |
 | **curl only** | Skips automatic token exchange and shows the equivalent curl command instead |
+| **Skip TLS verification** | Debug only: sends discovery, token and device calls through the local server, which does not check the issuer's certificate |
+
+A client ID with a secret in `.env` is marked below the field; see [Client authentication](#client-authentication).
 
 The redirect URI (`http://localhost:8080`) must be registered as a valid redirect URI in your Keycloak client.
+
+### Issuers with a self-signed certificate
+
+A browser refuses `fetch` to a host whose certificate it does not trust, and a page cannot
+switch that off. With **Skip TLS verification** ticked, the app's own calls to the issuer go to
+`/__proxy` on the local server (`server.py`), which forwards them without verifying
+the certificate. The login page itself still opens in the browser, so accept its certificate
+warning there once. The proxy listens on loopback only and answers only this app's requests.
+Leave the box unticked for staging and production.
 
 ### Authorization Code Flow
 
@@ -36,7 +48,20 @@ The redirect URI (`http://localhost:8080`) must be registered as a valid redirec
 3. The app exchanges the code for tokens via a direct `fetch` call to the token endpoint.
 4. Tokens are decoded and displayed in tabs.
 
-> Keycloak clients must be configured as `public` (no client secret) for this flow to work.
+> Without an entry in `.env`, the Keycloak client must be `public` (no client secret).
+
+### Client authentication
+
+For a confidential client, put its secret into `.env` next to `start.sh`, one client per line:
+
+```
+my-confidential-client=the-client-secret
+```
+
+Token, refresh and device requests for that client ID then go through the local server
+(`server.py`), which appends `client_secret` to the form (`client_secret_post`). The secret
+never reaches the browser: the page only learns which client IDs have one. PKCE is still sent.
+`.env` is read on every request, so an edit needs no restart, and it is in `.gitignore`.
 
 ### Registration
 

@@ -355,6 +355,7 @@
                         <option value="">— Known clients (optional) —</option>
                     </select>
                     <input id="inp-client" type="text" placeholder="e.g. my-app-client" />
+                    <span id="client-auth-note" class="opt" style="display:none;">Secret found in .env — token requests authenticate as this client (client_secret_post, added by the local server)</span>
                 </div>
                 <div class="form-group">
                     <label for="inp-scope">Scopes</label>
@@ -382,6 +383,12 @@
                     <label style="flex-direction:row;align-items:center;gap:0.5rem;cursor:pointer;">
                         <input id="chk-offline" type="checkbox" style="width:auto;accent-color:#3b82f6;" />
                         Offline access <span class="opt">(scope=offline_access, refresh token survives SSO session)</span>
+                    </label>
+                </div>
+                <div class="form-group span2">
+                    <label style="flex-direction:row;align-items:center;gap:0.5rem;cursor:pointer;">
+                        <input id="chk-insecure-tls" type="checkbox" style="width:auto;accent-color:#ef4444;" />
+                        Skip TLS verification <span class="opt">(debug: discovery and token calls go through the local server, for an issuer with a self-signed certificate)</span>
                     </label>
                 </div>
                 <div class="form-group span2">
@@ -593,6 +600,39 @@ function syncClientPreset(selectId, inputId) {
 const LS = 'oidc_tc_';
 const LS_CUSTOM_URL = LS + 'custom_url';
 
+// Set while "Skip TLS verification" is ticked. Kept in its own key, not read off the checkbox,
+// because the callback runs its token exchange on a freshly loaded page.
+const LS_INSECURE_TLS = LS + 'insecure_tls';
+
+const PROXY_HEADERS = { 'X-OIDC-Test-Client': '1' };
+
+// Client IDs with a secret in the local server's `.env`. The secrets stay there: server.py adds
+// `client_secret` to a proxied request itself. Empty when the page is served by anything else.
+const confidentialClients = fetch('/__clients', { headers: PROXY_HEADERS })
+    .then(r => r.ok ? r.json() : [])
+    .then(ids => new Set(ids))
+    .catch(() => new Set());
+
+// `fetch` for every call to the issuer. Two cases go through start.sh's local server instead
+// (see server.py): a form POST for a client with a secret in `.env`, which the server
+// authenticates, and any https URL while "Skip TLS verification" is on.
+async function apiFetch(url, opts = {}) {
+    const insecure = localStorage.getItem(LS_INSECURE_TLS) === '1' && /^https:/i.test(url);
+    const clientId = typeof opts.body === 'string' ? new URLSearchParams(opts.body).get('client_id') : null;
+    const authenticate = !!clientId && (await confidentialClients).has(clientId);
+    if (!insecure && !authenticate) return fetch(url, opts);
+    return fetch(`/__proxy?url=${encodeURIComponent(url)}${insecure ? '&insecure=1' : ''}`, {
+        ...opts,
+        headers: { ...(opts.headers || {}), ...PROXY_HEADERS },
+    });
+}
+
+// Marks the client ID field when the local server holds a secret for it.
+async function updateClientAuthNote() {
+    const has = (await confidentialClients).has(document.getElementById('inp-client').value.trim());
+    document.getElementById('client-auth-note').style.display = has ? '' : 'none';
+}
+
 function getRealm() {
     return document.getElementById('sel-realm').value || 'xvpn';
 }
@@ -638,7 +678,7 @@ async function fetchOidcMeta(env) {
     if (!issuer) return null;
     if (oidcMetaCache[issuer]) return oidcMetaCache[issuer];
     try {
-        const r = await fetch(`${issuer}/.well-known/openid-configuration`);
+        const r = await apiFetch(`${issuer}/.well-known/openid-configuration`);
         if (!r.ok) return null;
         oidcMetaCache[issuer] = await r.json();
     } catch (_) { return null; }
@@ -860,7 +900,7 @@ async function startLogin({ register = false } = {}) {
         if (oidcMetaCache[issuer]) {
             oidcMeta = oidcMetaCache[issuer];
         } else {
-            const r = await fetch(`${issuer}/.well-known/openid-configuration`);
+            const r = await apiFetch(`${issuer}/.well-known/openid-configuration`);
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             oidcMeta = await r.json();
             oidcMetaCache[issuer] = oidcMeta;
@@ -945,7 +985,7 @@ async function startKcAction(action) {
 
     let oidcMeta;
     try {
-        const r = await fetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
+        const r = await apiFetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         oidcMeta = await r.json();
     } catch (e) {
@@ -988,7 +1028,7 @@ async function startDeviceFlow() {
 
     let oidcMeta;
     try {
-        const r = await fetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
+        const r = await apiFetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         oidcMeta = await r.json();
     } catch (e) {
@@ -1008,7 +1048,7 @@ async function startDeviceFlow() {
     const deviceParams = { client_id: clientId, scope: scopes.join(' ') };
     let deviceData;
     try {
-        const r = await fetch(oidcMeta.device_authorization_endpoint, {
+        const r = await apiFetch(oidcMeta.device_authorization_endpoint, {
             method:  'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body:    new URLSearchParams(deviceParams).toString(),
@@ -1081,7 +1121,7 @@ async function startDeviceFlow() {
 
         let data, ok;
         try {
-            const r = await fetch(oidcMeta.token_endpoint, {
+            const r = await apiFetch(oidcMeta.token_endpoint, {
                 method:  'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body:    new URLSearchParams({
@@ -1397,7 +1437,7 @@ async function manualExchange() {
 
     let tokenEndpoint, endSessionEndpoint;
     try {
-        const r = await fetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
+        const r = await apiFetch(`${getIssuerUrl(env, realm)}/.well-known/openid-configuration`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const meta = await r.json();
         tokenEndpoint      = meta.token_endpoint;
@@ -1414,7 +1454,7 @@ async function manualExchange() {
 async function fetchToken(endpoint, body) {
     let r, tokenData;
     try {
-        r = await fetch(endpoint, {
+        r = await apiFetch(endpoint, {
             method:  'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body:    body.toString(),
@@ -1459,9 +1499,13 @@ function showTokenError(context, e) {
 }
 
 function showCurlHint(endpoint, params) {
-    const flags = Object.entries(params)
+    let flags = Object.entries(params)
         .map(([k, v]) => `  --data-urlencode '${k}=${v}'`)
         .join(' \\\n');
+    // The page never sees the secret, so the command names where it comes from.
+    if (document.getElementById('client-auth-note').style.display !== 'none' && !('client_secret' in params)) {
+        flags += ` \\\n  --data-urlencode 'client_secret=<secret from .env>'`;
+    }
     const cmd = `curl -v -X POST '${endpoint}' \\\n  -H 'Content-Type: application/x-www-form-urlencoded' \\\n${flags}`;
     document.getElementById('curl-pre').textContent = cmd;
     document.getElementById('curl-hint').style.display = 'block';
@@ -1549,7 +1593,7 @@ async function logout() {
     if (!endSessionEndpoint) {
         // Fallback: re-fetch discovery to get end_session_endpoint
         try {
-            const r = await fetch(`${getIssuerUrl(currentSession.env, currentSession.realm)}/.well-known/openid-configuration`);
+            const r = await apiFetch(`${getIssuerUrl(currentSession.env, currentSession.realm)}/.well-known/openid-configuration`);
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             endSessionEndpoint = (await r.json()).end_session_endpoint || '';
         } catch (e) {
@@ -1695,7 +1739,9 @@ function saveSettings() {
         forceLogin: document.getElementById('chk-force-login').checked,
         offline:    document.getElementById('chk-offline').checked,
         curlOnly:   document.getElementById('chk-curl-only').checked,
+        insecureTls: document.getElementById('chk-insecure-tls').checked,
     };
+    localStorage.setItem(LS_INSECURE_TLS, s.insecureTls ? '1' : '');
     localStorage.setItem(LS_SETTINGS, JSON.stringify(s));
 }
 
@@ -1722,6 +1768,8 @@ function loadSettings() {
     document.getElementById('chk-force-login').checked = !!s.forceLogin;
     document.getElementById('chk-offline').checked     = !!s.offline;
     document.getElementById('chk-curl-only').checked   = !!s.curlOnly;
+    document.getElementById('chk-insecure-tls').checked = !!s.insecureTls;
+    localStorage.setItem(LS_INSECURE_TLS, s.insecureTls ? '1' : '');
 }
 
 /* ── Reset State ────────────────────────────────────────────── */
@@ -1766,6 +1814,14 @@ document.getElementById('me-client').addEventListener('input', () => syncClientP
     document.getElementById(id).addEventListener('input', () => { saveSettings(); updateAuthUrlPreview(); }));
 ['sel-env','sel-realm','chk-force-login','chk-offline','chk-curl-only'].forEach(id =>
     document.getElementById(id).addEventListener('change', () => { saveSettings(); updateAuthUrlPreview(); }));
+// A failed discovery is not cached, so the next lookup goes through the newly chosen path.
+document.getElementById('chk-insecure-tls').addEventListener('change', () => {
+    saveSettings();
+    fetchOidcMeta(document.getElementById('sel-env').value).then(updateAuthUrlPreview);
+});
+document.getElementById('inp-client').addEventListener('input', updateClientAuthNote);
+document.getElementById('sel-client-preset').addEventListener('change', updateClientAuthNote);
+updateClientAuthNote();
 window.addEventListener('load', handleCallback);
 fetchOidcMeta(document.getElementById('sel-env').value).then(updateAuthUrlPreview);
 </script>

@@ -24,4 +24,5 @@ cd "$DIR"
 # Open browser after short delay (server needs a moment to start)
 (sleep 0.5 && open "$URL") &
 
-python3 -m http.server "$PORT"
+# server.py: the static files plus the opt-in proxy behind "Skip TLS verification".
+python3 "$DIR/server.py" "$PORT"
